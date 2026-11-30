@@ -1118,7 +1118,10 @@ std::string CCodeGen::emit_def(BB* bb, const Def* def) {
                 bb->body.fmt("{}_u.src = {};\n", name, src);
                 bb->body.fmt("{} = {}_u.dst;\n", name, name);
             } else {
-                bb->body.fmt("memcpy(&{}, &{}, sizeof({}));\n", name, src, name);
+                bb->body.fmt("{{\t\n");
+                bb->body.fmt("{} {}_src = {};\n", s_t, name, src);
+                bb->body.fmt("memcpy(&{}, &{}_src, sizeof({}));\b\n", name, name, name);
+                bb->body.fmt("}}\n");
                 use_memcpy_ = true;
             }
             return name;

@@ -54,7 +54,9 @@ public:
     const char* file_ext() const override { return ".spv"; }
 
     bool is_valid(Id id) {
-        return id > 0;
+        //Id == 0 is possible if the spirv_literal intrinsic is used.
+        return true;
+        //return id > 0;
     }
 
     uint32_t convert(AddrSpace);
@@ -83,6 +85,8 @@ protected:
     Id emit_composite(BasicBlockBuilder* bb, Id, Defs);
     Id emit_composite(BasicBlockBuilder* bb, Id, ArrayRef<Id>);
     Id emit_ptr_bitcast(BasicBlockBuilder* bb, const PtrType* from, const PtrType* to, Id);
+
+    void emit_jump(BasicBlockBuilder* bb, const Def* to, std::vector<Id> args);
 
     std::tuple<std::vector<Id>, Id> get_dom_codom(const FnType* fn);
     Id get_codom_type(const FnType*);

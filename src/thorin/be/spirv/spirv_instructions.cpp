@@ -65,9 +65,13 @@ std::tuple<spv::Scope, spv::MemorySemanticsMask> addrspace_atomics_params(World&
 }
 
 std::vector<Id> CodeGen::emit_intrinsic(const App& app, const Continuation* intrinsic, BasicBlockBuilder* bb) {
+    auto get_produced_types = [&]() {
+        auto fn_type = intrinsic->type();
+        return *(fn_type->codomain());
+    };
+
     auto get_produced_type = [&]() {
-        auto ret_type = (*intrinsic->params().back()).type()->as<FnType>();
-        return ret_type->types()[1];
+        return get_produced_types()[1];
     };
 
     SpirMathOps& impl = opencl_std;
@@ -97,6 +101,7 @@ std::vector<Id> CodeGen::emit_intrinsic(const App& app, const Continuation* intr
         builder_->extension("SPV_KHR_non_semantic_info");
         bb->ext_instruction(convert(world().unit_type()).id, { "NonSemantic.DebugPrintf", 1}, args);
         return {};
+
     } else if (intrinsic->name() == "spirv.builtin") {
         std::vector<Id> productions;
         if (auto spv_builtin_lit = app.arg(1)->isa<PrimLit>()) {
@@ -106,7 +111,7 @@ std::vector<Id> CodeGen::emit_intrinsic(const App& app, const Continuation* intr
                 productions.push_back(found->second);
             } else {
                 auto desired_type = get_produced_type()->as<PtrType>();
-                auto id = builder_->variable(convert(desired_type).id, static_cast<spv::StorageClass>(convert(desired_type->addr_space())));
+                auto id = builder_->global_variable(convert(desired_type).id, static_cast<spv::StorageClass>(convert(desired_type->addr_space())));
                 builder_->interface.push_back(id);
                 builder_->decorate(id, spv::Decoration::DecorationBuiltIn, { spv_builtin });
                 builder_->builtins_[spv_builtin] = id;
@@ -115,6 +120,62 @@ std::vector<Id> CodeGen::emit_intrinsic(const App& app, const Continuation* intr
             return productions;
         } else
             world().ELOG("spirv.builtin requires an integer literal as the argument");
+
+    } else if (intrinsic->name() == "spirv.operation") {
+        if (auto spv_operation_lit = app.arg(1)->isa<PrimLit>()) {
+            auto spv_operation = spv_operation_lit->value().get_u32();
+            std::vector<unsigned int> args;
+            if (app.arg(2)->type()->isa<TupleType>()) {
+                args = emit_args(app.arg(2)->ops());
+            } else {
+                args = emit_args({ app.arg(2) });
+            }
+
+            spv::Op op = static_cast<spv::Op>(spv_operation);
+            auto produced_types = get_produced_types();
+            if (produced_types.size() > 1) {
+                auto result = bb->op_with_result(op, convert(produced_types[1]).id, args);
+                return { result };
+            } else {
+                bb->op(op, args);
+                return { };
+            }
+        } else
+            world().ELOG("spirv.operation requires an integer literal as the first argument");
+
+    } else if (intrinsic->name() == "spirv.literal") {
+        if (auto spv_lit = app.arg(1)->isa<PrimLit>()) {
+            auto literal = spv_lit->value().get_u32();
+            return { literal };
+        } else
+            world().ELOG("spirv.literal requires an integer literal as the first argument");
+
+    } else if (intrinsic->name() == "spirv.extension") {
+        auto string = app.arg(1)->op(0)->op(0); //TODO: this can fail!
+        if (auto arr_type = string->type()->isa<DefiniteArrayType>(); arr_type->elem_type() == world().type_pu8()) {
+            auto arr = string->as<DefiniteArray>();
+            std::vector<char> the_string;
+            for (size_t i = 0; i < arr_type->dim(); i++)
+                the_string.push_back(arr->op(i)->as<PrimLit>()->value().get_u8());
+
+            std::string extension(the_string.begin(), the_string.end());
+
+            builder_->extension(extension);
+
+            return { };
+        } else
+            world().ELOG("spirv.extension requires a string literal as the argument");
+
+    } else if (intrinsic->name() == "spirv.capability") {
+        if (auto spv_capability_lit = app.arg(1)->isa<PrimLit>()) {
+            auto spv_capability = spv_capability_lit->value().get_u32();
+
+            builder_->capability(static_cast<spv::Capability>(spv_capability));
+
+            return { };
+        } else
+            world().ELOG("spirv.capability requires an integer literal as the argument");
+
     } else if (intrinsic->name() == "reserve_shared") {
         auto produced_t = get_produced_type()->as<PtrType>();
         auto pointee = produced_t->pointee();
@@ -126,7 +187,7 @@ std::vector<Id> CodeGen::emit_intrinsic(const App& app, const Continuation* intr
         else {
             auto in_bytes = size->value().get_u64() * convert(pointee).layout->size;
             auto type = world().definite_array_type(world().type_pu8(), in_bytes);
-            Id id = builder_->variable(convert(world().ptr_type(type, 1, AddrSpace::Shared)).id, static_cast<spv::StorageClass>(convert(AddrSpace::Shared)));
+            Id id = builder_->global_variable(convert(world().ptr_type(type, 1, AddrSpace::Shared)).id, static_cast<spv::StorageClass>(convert(AddrSpace::Shared)));
             id = bb->convert(spv::Op::OpBitcast, convert(produced_t).id, id);
             return { id };
         }
@@ -198,6 +259,11 @@ std::vector<Id> CodeGen::emit_intrinsic(const App& app, const Continuation* intr
         auto args = emit_args(app.args().skip_back());
         auto result = bb->op_with_result(spv::Op::OpGroupAll, convert(get_produced_type()).id,  { literal(spv::Scope::ScopeInvocation), emit(app.arg(1)) });
         return { result };
+    } else if (intrinsic->name() == "spirv.printf") {
+        Array<const Def*> args = app.args().skip_back();
+        while (auto bitcast = args[1]->isa<Bitcast>())
+            args[1] = bitcast->from();
+        return { bb->ext_instruction(convert(get_produced_type()).id, { .set_name = "OpenCL.std", .id = OpenCLLIB::Printf }, emit_args(args)) };
     }
     world().ELOG("thorin/spirv: Intrinsic '{}' isn't recognised", intrinsic->name());
     exit(-1);
